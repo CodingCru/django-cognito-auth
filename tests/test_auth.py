@@ -5,6 +5,7 @@ from unittest.mock import MagicMock, patch
 import jwt
 import requests
 import pytest
+from django.test import override_settings
 from botocore.exceptions import ClientError
 from cryptography.hazmat.primitives.asymmetric import rsa
 from django.conf import settings
@@ -53,9 +54,7 @@ class TestParseIdToken:
         mock_jwks_client: MagicMock,
     ) -> None:
         private_key, _ = rsa_keys
-        with patch.object(
-            CognitoAuth, "get_jwks_client", return_value=mock_jwks_client
-        ):
+        with patch.object(CognitoAuth, "get_jwks_client", return_value=mock_jwks_client):
             result = CognitoAuth.parse_id_token(make_token(private_key))
         assert result.sub == "test-sub"
         assert result.email == "test@example.com"
@@ -71,9 +70,7 @@ class TestParseIdToken:
     ) -> None:
         private_key, _ = rsa_keys
         token = make_token(private_key, exp=datetime.now(tz=UTC) - timedelta(hours=1))
-        with patch.object(
-            CognitoAuth, "get_jwks_client", return_value=mock_jwks_client
-        ):
+        with patch.object(CognitoAuth, "get_jwks_client", return_value=mock_jwks_client):
             with pytest.raises(jwt.exceptions.ExpiredSignatureError):
                 CognitoAuth.parse_id_token(token)
 
@@ -84,9 +81,7 @@ class TestParseIdToken:
     ) -> None:
         private_key, _ = rsa_keys
         token = make_token(private_key, aud="wrong-client-id")
-        with patch.object(
-            CognitoAuth, "get_jwks_client", return_value=mock_jwks_client
-        ):
+        with patch.object(CognitoAuth, "get_jwks_client", return_value=mock_jwks_client):
             with pytest.raises(jwt.exceptions.InvalidAudienceError):
                 CognitoAuth.parse_id_token(token)
 
@@ -97,9 +92,7 @@ class TestParseIdToken:
     ) -> None:
         private_key, _ = rsa_keys
         token = make_token(private_key, iss="https://evil.example.com")
-        with patch.object(
-            CognitoAuth, "get_jwks_client", return_value=mock_jwks_client
-        ):
+        with patch.object(CognitoAuth, "get_jwks_client", return_value=mock_jwks_client):
             with pytest.raises(jwt.exceptions.InvalidIssuerError):
                 CognitoAuth.parse_id_token(token)
 
@@ -110,9 +103,7 @@ class TestParseIdToken:
     ) -> None:
         private_key, _ = rsa_keys
         token = make_token(private_key, token_use="access")
-        with patch.object(
-            CognitoAuth, "get_jwks_client", return_value=mock_jwks_client
-        ):
+        with patch.object(CognitoAuth, "get_jwks_client", return_value=mock_jwks_client):
             with pytest.raises(jwt.exceptions.InvalidTokenError, match="Not an ID token"):
                 CognitoAuth.parse_id_token(token)
 
@@ -134,18 +125,14 @@ class TestInitiateUserPasswordAuth:
             }
         }
         with patch("django_cognito_auth.auth.boto3.client", return_value=mock_client):
-            tokens = CognitoAuth.initiate_user_password_auth(
-                "student@example.com", "password"
-            )
+            tokens = CognitoAuth.initiate_user_password_auth("student@example.com", "password")
         assert tokens.access_token == "access-123"
         assert tokens.id_token == "id-123"
         assert tokens.refresh_token == "refresh-123"
 
     def test_wrong_password_raises_generic_message(self) -> None:
         mock_client = MagicMock()
-        mock_client.initiate_auth.side_effect = make_client_error(
-            "NotAuthorizedException"
-        )
+        mock_client.initiate_auth.side_effect = make_client_error("NotAuthorizedException")
         with patch("django_cognito_auth.auth.boto3.client", return_value=mock_client):
             with pytest.raises(CognitoAuthError, match="Invalid email or password"):
                 CognitoAuth.initiate_user_password_auth("student@example.com", "wrong")
@@ -153,27 +140,21 @@ class TestInitiateUserPasswordAuth:
     def test_unknown_user_raises_same_generic_message(self) -> None:
         """Must not reveal whether the email or the password was wrong."""
         mock_client = MagicMock()
-        mock_client.initiate_auth.side_effect = make_client_error(
-            "UserNotFoundException"
-        )
+        mock_client.initiate_auth.side_effect = make_client_error("UserNotFoundException")
         with patch("django_cognito_auth.auth.boto3.client", return_value=mock_client):
             with pytest.raises(CognitoAuthError, match="Invalid email or password"):
                 CognitoAuth.initiate_user_password_auth("nobody@example.com", "pw")
 
     def test_unconfirmed_user_raises_distinct_message(self) -> None:
         mock_client = MagicMock()
-        mock_client.initiate_auth.side_effect = make_client_error(
-            "UserNotConfirmedException"
-        )
+        mock_client.initiate_auth.side_effect = make_client_error("UserNotConfirmedException")
         with patch("django_cognito_auth.auth.boto3.client", return_value=mock_client):
             with pytest.raises(CognitoAuthError, match="confirm your email"):
                 CognitoAuth.initiate_user_password_auth("student@example.com", "pw")
 
     def test_other_client_error_propagates(self) -> None:
         mock_client = MagicMock()
-        mock_client.initiate_auth.side_effect = make_client_error(
-            "TooManyRequestsException"
-        )
+        mock_client.initiate_auth.side_effect = make_client_error("TooManyRequestsException")
         with patch("django_cognito_auth.auth.boto3.client", return_value=mock_client):
             with pytest.raises(ClientError):
                 CognitoAuth.initiate_user_password_auth("student@example.com", "pw")
@@ -322,9 +303,7 @@ class TestExchangeCode:
         session = self.mock_session()
         with patch.object(CognitoAuth, "get_session", return_value=session):
             with pytest.raises(CognitoAuthError, match="Invalid or missing OAuth state"):
-                CognitoAuth.exchange_code(
-                    "auth-code", expected_state="abc", received_state="xyz"
-                )
+                CognitoAuth.exchange_code("auth-code", expected_state="abc", received_state="xyz")
         session.post.assert_not_called()
 
     def test_missing_received_state_raises_before_network_call(self) -> None:
@@ -357,3 +336,66 @@ class TestState:
 
     def test_both_missing_fails(self) -> None:
         assert CognitoAuth.verify_state(None, None) is False
+
+
+class TestPasswordReset:
+    def test_forgot_password_asks_cognito_to_send_a_code(self) -> None:
+        mock_client = MagicMock()
+        with patch("django_cognito_auth.auth.boto3.client", return_value=mock_client):
+            CognitoAuth.forgot_password("student@example.com")
+        kwargs = mock_client.forgot_password.call_args.kwargs
+        assert kwargs["Username"] == "student@example.com"
+        assert "SecretHash" not in kwargs
+
+    def test_secret_hash_sent_when_the_client_has_a_secret(self) -> None:
+        mock_client = MagicMock()
+        with override_settings(COGNITO_CLIENT_SECRET="s3cret"):
+            with patch("django_cognito_auth.auth.boto3.client", return_value=mock_client):
+                CognitoAuth.forgot_password("student@example.com")
+        assert "SecretHash" in mock_client.forgot_password.call_args.kwargs
+
+    def test_confirm_passes_code_and_new_password(self) -> None:
+        mock_client = MagicMock()
+        with patch("django_cognito_auth.auth.boto3.client", return_value=mock_client):
+            CognitoAuth.confirm_forgot_password("student@example.com", "123456", "NewPass1!")
+        kwargs = mock_client.confirm_forgot_password.call_args.kwargs
+        assert kwargs["ConfirmationCode"] == "123456"
+        assert kwargs["Password"] == "NewPass1!"
+
+    @pytest.mark.parametrize(
+        ("code", "fragment"),
+        [
+            ("CodeMismatchException", "code is not right"),
+            ("ExpiredCodeException", "expired"),
+            ("InvalidParameterException", "no password"),
+            ("LimitExceededException", "Too many"),
+        ],
+    )
+    def test_known_errors_become_user_safe_messages(self, code: str, fragment: str) -> None:
+        mock_client = MagicMock()
+        mock_client.confirm_forgot_password.side_effect = make_client_error(code)
+        with patch("django_cognito_auth.auth.boto3.client", return_value=mock_client):
+            with pytest.raises(CognitoAuthError, match=fragment):
+                CognitoAuth.confirm_forgot_password("a@example.com", "1", "x")
+
+    def test_password_policy_message_is_passed_through(self) -> None:
+        mock_client = MagicMock()
+        mock_client.confirm_forgot_password.side_effect = ClientError(
+            {
+                "Error": {
+                    "Code": "InvalidPasswordException",
+                    "Message": "Password must have numbers",
+                }
+            },
+            "ConfirmForgotPassword",
+        )
+        with patch("django_cognito_auth.auth.boto3.client", return_value=mock_client):
+            with pytest.raises(CognitoAuthError, match="must have numbers"):
+                CognitoAuth.confirm_forgot_password("a@example.com", "1", "x")
+
+    def test_unknown_errors_propagate(self) -> None:
+        mock_client = MagicMock()
+        mock_client.forgot_password.side_effect = make_client_error("InternalErrorException")
+        with patch("django_cognito_auth.auth.boto3.client", return_value=mock_client):
+            with pytest.raises(ClientError):
+                CognitoAuth.forgot_password("a@example.com")

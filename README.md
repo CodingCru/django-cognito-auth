@@ -60,6 +60,14 @@ try:
 except CognitoAuthError as exc:
     # exc.args[0] is a user-safe message ("Invalid email or password.", etc)
     ...
+
+# Password reset (0.4.0+) — your own "forgot password" form
+try:
+    CognitoAuth.forgot_password(email)  # Cognito emails a code
+    CognitoAuth.confirm_forgot_password(email, code, new_password)
+except CognitoAuthError as exc:
+    # user-safe: wrong/expired code, password policy, no password (federated user)
+    ...
 ```
 
 `user_data.get_provider()` returns `"google"` for a federated Google
@@ -81,6 +89,9 @@ around either call, switch to `CognitoAuthError`.
   [`docs/wiring-up-state.md`](docs/wiring-up-state.md) for the full
   double-submit-cookie pattern, including the client-side-redirect case
   (a plain `<a href>` to a prebuilt URL, not a Django view).
+- **Password reset** messages distinguish "no password account" and
+  "federated account" — like `UserNotConfirmedException`, that reveals
+  whether an account exists. Rate-limit your reset endpoints.
 - **`UserNotConfirmedException`** confirms an account exists (distinct
   from the generic "invalid email or password" message). Enable
   Cognito's "Prevent user existence errors" pool setting if that's not

@@ -147,9 +147,7 @@ class CognitoAuth:
                 # Confirms the account exists, unlike the message below —
                 # enable Cognito's "Prevent user existence errors" setting
                 # if that's unacceptable.
-                raise CognitoAuthError(
-                    "Please confirm your email before logging in."
-                ) from exc
+                raise CognitoAuthError("Please confirm your email before logging in.") from exc
             if code in ("NotAuthorizedException", "UserNotFoundException"):
                 # Never reveal which of the two it was.
                 raise CognitoAuthError("Invalid email or password.") from exc
@@ -162,6 +160,60 @@ class CognitoAuth:
             token_type=result["TokenType"],
             expires_in=result["ExpiresIn"],
             refresh_token=result.get("RefreshToken"),
+        )
+
+    # Cognito reset-flow error code -> user-safe message.
+    _RESET_ERRORS = {
+        "CodeMismatchException": "That code is not right. Check the email and try again.",
+        "ExpiredCodeException": "That code has expired. Request a new one.",
+        "LimitExceededException": "Too many attempts. Please try again later.",
+        "TooManyRequestsException": "Too many attempts. Please try again later.",
+        "UserNotFoundException": "There is no password account for this email.",
+        # Raised for users without a password of their own, e.g. created
+        # through a federated (Google) login.
+        "InvalidParameterException": "This account has no password to reset.",
+        "NotAuthorizedException": "This account has no password to reset.",
+    }
+
+    @classmethod
+    def _reset_call(cls, operation: str, email: str, **params: str) -> None:
+        if settings.COGNITO_CLIENT_SECRET:
+            params["SecretHash"] = cls._secret_hash(email)
+        client = boto3.client("cognito-idp", region_name=cls._region())
+        try:
+            getattr(client, operation)(
+                ClientId=settings.COGNITO_CLIENT_ID, Username=email, **params
+            )
+        except ClientError as exc:
+            error = exc.response["Error"]
+            if error["Code"] == "InvalidPasswordException":
+                # Cognito's own text names the unmet password-policy rule.
+                raise CognitoAuthError(
+                    error.get("Message") or "Password does not meet the policy."
+                ) from exc
+            message = cls._RESET_ERRORS.get(error["Code"])
+            if message is None:
+                raise
+            raise CognitoAuthError(message) from exc
+
+    @classmethod
+    def forgot_password(cls, email: str) -> None:
+        """Start a password reset — Cognito emails the user a code. Raises
+        CognitoAuthError with a user-safe message on a known failure.
+        """
+        cls._reset_call("forgot_password", email)
+
+    @classmethod
+    def confirm_forgot_password(cls, email: str, code: str, new_password: str) -> None:
+        """Finish a password reset with the emailed code. Raises
+        CognitoAuthError with a user-safe message (wrong/expired code,
+        password policy) on a known failure.
+        """
+        cls._reset_call(
+            "confirm_forgot_password",
+            email,
+            ConfirmationCode=code,
+            Password=new_password,
         )
 
     @classmethod
