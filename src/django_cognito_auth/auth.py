@@ -22,6 +22,16 @@ class CognitoAuthError(Exception):
     """
 
 
+class CognitoUserExistsError(CognitoAuthError):
+    """sign_up() for an email that already has an account (confirmed or
+    not) — e.g. resend the code, or point the user to log in."""
+
+
+class CognitoInvalidPasswordError(CognitoAuthError):
+    """The password doesn't meet the user pool's password policy. The
+    message is Cognito's own, naming the unmet rule."""
+
+
 class CognitoAuth:
     _session: requests.Session | None = None
     _jwks_client: PyJWKClient | None = None
@@ -175,8 +185,34 @@ class CognitoAuth:
         "NotAuthorizedException": "This account has no password to reset.",
     }
 
+    # Cognito sign-up-flow error code -> user-safe message.
+    _SIGN_UP_ERRORS = {
+        "CodeMismatchException": "That code is not right. Check the email and try again.",
+        "ExpiredCodeException": "That code has expired. Request a new one.",
+        "LimitExceededException": "Too many attempts. Please try again later.",
+        "TooManyRequestsException": "Too many attempts. Please try again later.",
+        "CodeDeliveryFailureException": "We couldn't send the code. Please try again later.",
+        "UserNotFoundException": "There is no account for this email.",
+        # Confirming or resending for an account that is already confirmed.
+        "NotAuthorizedException": "This account is already confirmed. Please log in.",
+        "InvalidParameterException": "This account is already confirmed. Please log in.",
+    }
+
+    # sign_up() only: there InvalidParameterException means a bad email or
+    # attribute, not an already-confirmed account.
+    _CREATE_ERRORS = {
+        **{k: v for k, v in _SIGN_UP_ERRORS.items() if k != "NotAuthorizedException"},
+        "InvalidParameterException": "Please enter a valid email address.",
+    }
+
     @classmethod
-    def _reset_call(cls, operation: str, email: str, **params: str) -> None:
+    def _reset_call(
+        cls,
+        operation: str,
+        email: str,
+        errors: dict[str, str] | None = None,
+        **params: Any,
+    ) -> None:
         if settings.COGNITO_CLIENT_SECRET:
             params["SecretHash"] = cls._secret_hash(email)
         client = boto3.client("cognito-idp", region_name=cls._region())
@@ -188,10 +224,12 @@ class CognitoAuth:
             error = exc.response["Error"]
             if error["Code"] == "InvalidPasswordException":
                 # Cognito's own text names the unmet password-policy rule.
-                raise CognitoAuthError(
+                raise CognitoInvalidPasswordError(
                     error.get("Message") or "Password does not meet the policy."
                 ) from exc
-            message = cls._RESET_ERRORS.get(error["Code"])
+            if error["Code"] == "UsernameExistsException":
+                raise CognitoUserExistsError("An account with this email already exists.") from exc
+            message = (cls._RESET_ERRORS if errors is None else errors).get(error["Code"])
             if message is None:
                 raise
             raise CognitoAuthError(message) from exc
@@ -215,6 +253,32 @@ class CognitoAuth:
             ConfirmationCode=code,
             Password=new_password,
         )
+
+    @classmethod
+    def sign_up(cls, email: str, password: str) -> None:
+        """Create an unconfirmed account with the email as username — your
+        own sign-up form. Cognito emails a confirmation code. Raises
+        CognitoUserExistsError, CognitoInvalidPasswordError or
+        CognitoAuthError (user-safe message) on a known failure.
+        """
+        cls._reset_call(
+            "sign_up",
+            email,
+            cls._CREATE_ERRORS,
+            Password=password,
+            UserAttributes=[{"Name": "email", "Value": email}],
+        )
+
+    @classmethod
+    def confirm_sign_up(cls, email: str, code: str) -> None:
+        """Confirm the account with the emailed code; afterwards the user
+        can log in, e.g. with initiate_user_password_auth()."""
+        cls._reset_call("confirm_sign_up", email, cls._SIGN_UP_ERRORS, ConfirmationCode=code)
+
+    @classmethod
+    def resend_confirmation_code(cls, email: str) -> None:
+        """Email a new confirmation code to an unconfirmed account."""
+        cls._reset_call("resend_confirmation_code", email, cls._SIGN_UP_ERRORS)
 
     @classmethod
     def parse_id_token(cls, id_token: str) -> CognitoUserData:
