@@ -10,7 +10,12 @@ from botocore.exceptions import ClientError
 from cryptography.hazmat.primitives.asymmetric import rsa
 from django.conf import settings
 
-from django_cognito_auth.auth import CognitoAuth, CognitoAuthError
+from django_cognito_auth.auth import (
+    CognitoAuth,
+    CognitoAuthError,
+    CognitoInvalidPasswordError,
+    CognitoUserExistsError,
+)
 from django_cognito_auth.schemas import CognitoIdentity, CognitoUserData
 
 
@@ -399,3 +404,76 @@ class TestPasswordReset:
         with patch("django_cognito_auth.auth.boto3.client", return_value=mock_client):
             with pytest.raises(ClientError):
                 CognitoAuth.forgot_password("a@example.com")
+
+
+class TestSignUp:
+    def test_sign_up_uses_the_email_as_username_and_attribute(self) -> None:
+        mock_client = MagicMock()
+        with override_settings(COGNITO_CLIENT_SECRET="s3cret"):
+            with patch("django_cognito_auth.auth.boto3.client", return_value=mock_client):
+                CognitoAuth.sign_up("student@example.com", "Pass1234")
+        kwargs = mock_client.sign_up.call_args.kwargs
+        assert kwargs["Username"] == "student@example.com"
+        assert kwargs["Password"] == "Pass1234"
+        assert kwargs["UserAttributes"] == [{"Name": "email", "Value": "student@example.com"}]
+        assert "SecretHash" in kwargs
+
+    def test_an_existing_email_raises_its_own_error(self) -> None:
+        mock_client = MagicMock()
+        mock_client.sign_up.side_effect = make_client_error("UsernameExistsException")
+        with patch("django_cognito_auth.auth.boto3.client", return_value=mock_client):
+            with pytest.raises(CognitoUserExistsError):
+                CognitoAuth.sign_up("a@example.com", "Pass1234")
+
+    def test_a_weak_password_raises_its_own_error(self) -> None:
+        mock_client = MagicMock()
+        mock_client.sign_up.side_effect = ClientError(
+            {
+                "Error": {
+                    "Code": "InvalidPasswordException",
+                    "Message": "Password must have numbers",
+                }
+            },
+            "SignUp",
+        )
+        with patch("django_cognito_auth.auth.boto3.client", return_value=mock_client):
+            with pytest.raises(CognitoInvalidPasswordError, match="must have numbers"):
+                CognitoAuth.sign_up("a@example.com", "x")
+
+    def test_confirm_passes_the_code(self) -> None:
+        mock_client = MagicMock()
+        with patch("django_cognito_auth.auth.boto3.client", return_value=mock_client):
+            CognitoAuth.confirm_sign_up("student@example.com", "123456")
+        assert mock_client.confirm_sign_up.call_args.kwargs["ConfirmationCode"] == "123456"
+
+    @pytest.mark.parametrize(
+        ("code", "fragment"),
+        [
+            ("CodeMismatchException", "code is not right"),
+            ("ExpiredCodeException", "expired"),
+            ("NotAuthorizedException", "already confirmed"),
+            ("LimitExceededException", "Too many"),
+        ],
+    )
+    def test_known_confirm_errors_become_user_safe_messages(self, code: str, fragment: str) -> None:
+        mock_client = MagicMock()
+        mock_client.confirm_sign_up.side_effect = make_client_error(code)
+        with patch("django_cognito_auth.auth.boto3.client", return_value=mock_client):
+            with pytest.raises(CognitoAuthError, match=fragment):
+                CognitoAuth.confirm_sign_up("a@example.com", "1")
+
+    def test_resend_for_a_confirmed_account_says_so(self) -> None:
+        mock_client = MagicMock()
+        mock_client.resend_confirmation_code.side_effect = make_client_error(
+            "InvalidParameterException"
+        )
+        with patch("django_cognito_auth.auth.boto3.client", return_value=mock_client):
+            with pytest.raises(CognitoAuthError, match="already confirmed"):
+                CognitoAuth.resend_confirmation_code("a@example.com")
+
+    def test_a_bad_email_on_sign_up_is_not_called_already_confirmed(self) -> None:
+        mock_client = MagicMock()
+        mock_client.sign_up.side_effect = make_client_error("InvalidParameterException")
+        with patch("django_cognito_auth.auth.boto3.client", return_value=mock_client):
+            with pytest.raises(CognitoAuthError, match="valid email"):
+                CognitoAuth.sign_up("not-an-email", "Pass1234")

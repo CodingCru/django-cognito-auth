@@ -68,6 +68,18 @@ try:
 except CognitoAuthError as exc:
     # user-safe: wrong/expired code, password policy, no password (federated user)
     ...
+
+# Sign-up (0.5.0+) — your own "create account" form
+try:
+    CognitoAuth.sign_up(email, password)  # Cognito emails a code
+    CognitoAuth.confirm_sign_up(email, code)
+    tokens = CognitoAuth.initiate_user_password_auth(email, password)
+except CognitoUserExistsError:
+    CognitoAuth.resend_confirmation_code(email)  # or point them to log in
+except CognitoInvalidPasswordError as exc:
+    ...  # str(exc) is Cognito's text naming the unmet rule
+except CognitoAuthError as exc:
+    ...  # user-safe: wrong/expired code, already confirmed, rate limit
 ```
 
 `user_data.get_provider()` returns `"google"` for a federated Google
