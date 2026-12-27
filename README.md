@@ -75,7 +75,10 @@ try:
     CognitoAuth.confirm_sign_up(email, code)
     tokens = CognitoAuth.initiate_user_password_auth(email, password)
 except CognitoUserExistsError:
-    CognitoAuth.resend_confirmation_code(email)  # or point them to log in
+    # 0.6.0+: an unfinished sign-up starts over with this password;
+    # a confirmed account raises CognitoUserExistsError again (point them to log in).
+    # Needs cognito-idp:AdminGetUser + AdminDeleteUser on the pool.
+    CognitoAuth.restart_unconfirmed_sign_up(email, password)
 except CognitoInvalidPasswordError as exc:
     ...  # str(exc) is Cognito's text naming the unmet rule
 except CognitoAuthError as exc:

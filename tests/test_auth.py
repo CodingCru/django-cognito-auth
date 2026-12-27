@@ -440,6 +440,36 @@ class TestSignUp:
             with pytest.raises(CognitoInvalidPasswordError, match="must have numbers"):
                 CognitoAuth.sign_up("a@example.com", "x")
 
+    def test_restart_deletes_an_unconfirmed_account_and_signs_up_with_the_new_password(
+        self,
+    ) -> None:
+        mock_client = MagicMock()
+        mock_client.admin_get_user.return_value = {"UserStatus": "UNCONFIRMED"}
+        with patch("django_cognito_auth.auth.boto3.client", return_value=mock_client):
+            CognitoAuth.restart_unconfirmed_sign_up("a@example.com", "NewPass1!")
+        assert mock_client.admin_delete_user.call_args.kwargs["Username"] == "a@example.com"
+        assert mock_client.sign_up.call_args.kwargs["Password"] == "NewPass1!"
+
+    @pytest.mark.parametrize(
+        "status", ["CONFIRMED", "EXTERNAL_PROVIDER", "FORCE_CHANGE_PASSWORD", "RESET_REQUIRED"]
+    )
+    def test_restart_never_deletes_an_account_in_use(self, status: str) -> None:
+        mock_client = MagicMock()
+        mock_client.admin_get_user.return_value = {"UserStatus": status}
+        with patch("django_cognito_auth.auth.boto3.client", return_value=mock_client):
+            with pytest.raises(CognitoUserExistsError):
+                CognitoAuth.restart_unconfirmed_sign_up("a@example.com", "NewPass1!")
+        mock_client.admin_delete_user.assert_not_called()
+        mock_client.sign_up.assert_not_called()
+
+    def test_restart_without_admin_permission_lets_the_error_through(self) -> None:
+        mock_client = MagicMock()
+        mock_client.admin_get_user.side_effect = make_client_error("AccessDeniedException")
+        with patch("django_cognito_auth.auth.boto3.client", return_value=mock_client):
+            with pytest.raises(ClientError):
+                CognitoAuth.restart_unconfirmed_sign_up("a@example.com", "NewPass1!")
+        mock_client.admin_delete_user.assert_not_called()
+
     def test_confirm_passes_the_code(self) -> None:
         mock_client = MagicMock()
         with patch("django_cognito_auth.auth.boto3.client", return_value=mock_client):
