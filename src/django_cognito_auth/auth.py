@@ -270,6 +270,29 @@ class CognitoAuth:
         )
 
     @classmethod
+    def restart_unconfirmed_sign_up(cls, email: str, password: str) -> None:
+        """Call after sign_up() raised CognitoUserExistsError: if that account
+        was never confirmed, delete it and sign up again with this password,
+        so the code the user enters confirms the password they just chose
+        (not an earlier one, maybe set by someone else). A confirmed or
+        federated account is never touched: raises CognitoUserExistsError.
+        Needs cognito-idp:AdminGetUser and cognito-idp:AdminDeleteUser on
+        the user pool; without them the ClientError propagates.
+        """
+        client = boto3.client("cognito-idp", region_name=cls._region())
+        pool = settings.COGNITO_USER_POOL_ID
+        try:
+            status = client.admin_get_user(UserPoolId=pool, Username=email)["UserStatus"]
+        except ClientError as exc:
+            if exc.response["Error"]["Code"] != "UserNotFoundException":
+                raise
+        else:
+            if status != "UNCONFIRMED":
+                raise CognitoUserExistsError("An account with this email already exists.")
+            client.admin_delete_user(UserPoolId=pool, Username=email)
+        cls.sign_up(email, password)
+
+    @classmethod
     def confirm_sign_up(cls, email: str, code: str) -> None:
         """Confirm the account with the emailed code; afterwards the user
         can log in, e.g. with initiate_user_password_auth()."""
